@@ -166,6 +166,9 @@ func (cs *Stream) Conversations(ctx context.Context, proc processor.Conversation
 // results channel. The input loop and channel worker both send thread requests,
 // so their completion owns closing threadsC.
 func (cs *Stream) startConversationPipeline(ctx context.Context, proc processor.Conversations, items <-chan structures.EntityItem) <-chan Result {
+	if cs.skipCanvases {
+		proc = noCanvasFiles{proc}
+	}
 	chansC := make(chan channelRequest, msgChanSz)
 	threadsC := make(chan ordinaryThreadRequest, threadChanSz)
 	canvasC := make(chan canvasThreadRequest, threadChanSz)
@@ -509,6 +512,25 @@ func procThreadMsg(ctx context.Context, proc processor.Conversations, channel *s
 		return fmt.Errorf("failed to process thread message id=%s, thread_ts=%s: %w", parent.Timestamp, threadTS, err)
 	}
 	return nil
+}
+
+// noCanvasFiles filters acquisition without modifying the message payload or
+// its file slice. It covers attachments in both channel messages and replies.
+type noCanvasFiles struct {
+	processor.Conversations
+}
+
+func (p noCanvasFiles) Files(ctx context.Context, channel *slack.Channel, parent slack.Message, files []slack.File) error {
+	var ordinary []slack.File
+	for _, file := range files {
+		if file.Mode != "space" && file.Filetype != "quip" {
+			ordinary = append(ordinary, file)
+		}
+	}
+	if len(ordinary) == 0 {
+		return nil
+	}
+	return p.Conversations.Files(ctx, channel, parent, ordinary)
 }
 
 // procFiles processes the files in slice of Messages msgs.

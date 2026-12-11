@@ -225,6 +225,7 @@ func DBController(ctx context.Context, sessionName string, conn *sqlx.DB, client
 	sopts := []stream.Option{
 		stream.OptLatest(time.Time(cfg.Latest)),
 		stream.OptOldest(time.Time(cfg.Oldest)),
+		stream.OptCanvases(cfg.WithCanvases),
 		stream.OptResultFn(resultLogger(lg)),
 		stream.OptFailOnNonCritError(cfg.FailOnNonCritical),
 	}
@@ -290,6 +291,7 @@ func ArchiveController(ctx context.Context, cd *chunk.Directory, client client.S
 	sopts := []stream.Option{
 		stream.OptLatest(time.Time(cfg.Latest)),
 		stream.OptOldest(time.Time(cfg.Oldest)),
+		stream.OptCanvases(cfg.WithCanvases),
 		stream.OptResultFn(resultLogger(lg)),
 		stream.OptFailOnNonCritError(cfg.FailOnNonCritical),
 	}

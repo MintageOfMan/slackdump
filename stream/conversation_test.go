@@ -130,6 +130,94 @@ func TestStream_ConversationsCB(t *testing.T) {
 }
 
 func TestStream_Conversations(t *testing.T) {
+	t.Run("canvases", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			opts    []Option
+			enabled bool
+		}{
+			{"default", nil, true},
+			{"disabled", []Option{OptCanvases(false)}, false},
+			{"enabled", []Option{OptCanvases(true)}, true},
+		} {
+			for _, threadOnly := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/thread=%t", tt.name, threadOnly), func(t *testing.T) {
+					ctrl := gomock.NewController(t)
+					cl := mock_client.NewMockSlack(ctrl)
+					proc := mock_processor.NewMockConversations(ctrl)
+					cm := mock_processor.NewMockCanvasMessenger(ctrl)
+					owner := &slack.Channel{
+						GroupConversation: slack.GroupConversation{Conversation: slack.Conversation{ID: "COWNER"}},
+						Properties:        &slack.Properties{Canvas: slack.Canvas{FileId: "FCANVAS"}},
+					}
+					files := []slack.File{
+						{ID: "FSPACE", Mode: "space"},
+						{ID: "FQUIP", Filetype: "quip"},
+						{ID: "FFILE", Mode: "hosted"},
+					}
+					messages := []slack.Message{
+						{Msg: slack.Msg{Timestamp: "1610000000.000001", Text: "ordinary message", Files: files}},
+						{Msg: slack.Msg{Timestamp: "1610000000.000002", Text: "canvas attachment", Files: files[:2]}},
+					}
+					cl.EXPECT().GetConversationInfoContext(gomock.Any(), gomock.Any()).Return(owner, nil)
+					id := owner.ID
+					if threadOnly {
+						const threadTS = "1610000000.000000"
+						id += ":" + threadTS
+						for i := range messages {
+							messages[i].ThreadTimestamp = threadTS
+						}
+						parent := slack.Message{Msg: slack.Msg{Timestamp: threadTS, ThreadTimestamp: threadTS}}
+						replies := append([]slack.Message{parent}, messages...)
+						proc.EXPECT().ChannelInfo(gomock.Any(), owner, threadTS).Return(nil)
+						cl.EXPECT().GetConversationRepliesContext(gomock.Any(), gomock.Any()).Return(replies, false, "", nil)
+						proc.EXPECT().ThreadMessages(gomock.Any(), owner.ID, parent, true, true, replies).Return(nil)
+					} else {
+						proc.EXPECT().ChannelInfo(gomock.Any(), owner, "").Return(nil)
+						cl.EXPECT().GetUsersInConversationContext(gomock.Any(), gomock.Any()).Return(nil, "", nil)
+						proc.EXPECT().ChannelUsers(gomock.Any(), owner.ID, "", []string(nil)).Return(nil)
+						cl.EXPECT().GetConversationHistoryContext(gomock.Any(), gomock.Any()).Return(&slack.GetConversationHistoryResponse{
+							SlackResponse: slack.SlackResponse{Ok: true},
+							Messages:      messages,
+						}, nil)
+						proc.EXPECT().Messages(gomock.Any(), owner.ID, 0, true, messages).Return(nil)
+						if tt.enabled {
+							canvas := slack.File{ID: "FCANVAS", Mode: "space"}
+							cl.EXPECT().GetFileInfoContext(gomock.Any(), canvas.ID, 0, 1).Return(&canvas, nil, nil, nil)
+							proc.EXPECT().Files(gomock.Any(), owner, slack.Message{}, []slack.File{canvas}).Return(nil)
+							cm.EXPECT().CanvasMessages(gomock.Any(), "CCANVAS", 0, true, []slack.Message{}).Return(nil)
+						}
+					}
+					wantFiles := files
+					if tt.enabled {
+						proc.EXPECT().Files(gomock.Any(), owner, messages[1], files[:2]).Return(nil)
+					} else {
+						wantFiles = files[2:]
+					}
+					proc.EXPECT().Files(gomock.Any(), owner, messages[0], wantFiles).Return(nil)
+					client := &canvasSlack{Slack: cl, supported: true}
+					// Resume's older-root option must not override the canvas opt-out.
+					opts := append([]Option{OptIncludeOlderCanvasRoots()}, tt.opts...)
+					cs := New(client, network.NoLimits, opts...)
+					items := make(chan structures.EntityItem, 1)
+					items <- structures.EntityItem{Id: id, Include: true}
+					close(items)
+					require.NoError(t, cs.Conversations(t.Context(), &canvasConversations{proc, cm}, items))
+					wantDiscovery := 0
+					if tt.enabled && !threadOnly {
+						wantDiscovery = 1
+					}
+					assert.Equal(t, wantDiscovery, client.calls)
+					assert.Equal(t, []slack.File{
+						{ID: "FSPACE", Mode: "space"},
+						{ID: "FQUIP", Filetype: "quip"},
+						{ID: "FFILE", Mode: "hosted"},
+					}, messages[0].Files, "message file metadata must not be changed")
+				})
+			}
+		}
+	})
+
 	t.Run("canvas discovery timeout cancels queued channels", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		cl := mock_client.NewMockSlack(ctrl)

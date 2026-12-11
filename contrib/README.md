@@ -48,6 +48,15 @@ fetch only the new content since the previous run.
 - Author: [@rusq](https://github.com/rusq)
 - Path: [messages_json_parsing/python/print_messages.py](messages_json_parsing/python/print_messages.py)
 - Description: Prints user ID and a message
+### Windows text-only command-line backups
+
+- Author: [@MintageOfMan](https://github.com/MintageOfMan)
+- Path: [windows-backup/Backup-Slack.ps1](windows-backup/Backup-Slack.ps1)
+- Description: Caller-configured PowerShell backups with bounded message windows,
+  explicit conversation/DM/group-DM/Starred selection, non-overlapping runs,
+  incremental native archives, exact deduplication and structured results.
+  No organization configuration, scheduler, AI or MCP dependency is embedded.
+
 ## Contributing
 
 If you have a script or tool that you think would be useful to others, please

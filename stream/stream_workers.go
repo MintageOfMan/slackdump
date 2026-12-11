@@ -53,7 +53,7 @@ func (cs *Stream) channelWorker(ctx context.Context, proc processor.Conversation
 			}
 
 			// Check for the channel canvas.
-			if fileID, ok := structures.CanvasFileID(channel); ok {
+			if fileID, ok := structures.CanvasFileID(channel); ok && !cs.skipCanvases {
 				if err := cs.canvasFile(ctx, proc, channel, fileID); err != nil {
 					if canvasErrorIsFatal(err) {
 						if !sendResult(ctx, results, Result{Type: RTChannel, ChannelID: req.sl.Channel, Err: err}) {

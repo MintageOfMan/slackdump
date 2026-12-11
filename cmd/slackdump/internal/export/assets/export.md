@@ -8,6 +8,10 @@ direct messages by providing their URLs or IDs.
 The ZIP file it generates is compatible with the Slack Export format with
 Slackdump specific extensions.
 
+Use `-canvases=false` to skip Canvas lookup, discussions and Canvas attachments.
+Canvases are enabled by default, independently of `-files`. Ordinary message
+text and embedded file metadata are retained.
+
 __NOTE__: If you have an official Slack workspace export file, you can
 hydrate it with files by running `slackdump tools hydrate <export_file>`.
 

@@ -12,6 +12,10 @@ conversations:
 
 If the `-files` flag is set to `true`, it downloads file attachments as well. 
 
+Use `-canvases=false` to skip Canvas lookup, discussions and Canvas attachments.
+Canvases are enabled by default, independently of `-files`. Ordinary message
+text and embedded file metadata are retained.
+
 This is the original low-level mode that applies almost no transformations to
 the API output mode of the Slackdump, and its behaviour would be familiar to
 those who used it since the very first release.

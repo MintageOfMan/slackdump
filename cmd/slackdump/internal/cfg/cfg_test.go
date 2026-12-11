@@ -27,6 +27,23 @@ import (
 )
 
 func TestSetBaseFlags(t *testing.T) {
+	t.Run("canvases", func(t *testing.T) {
+		oldCanvases, oldFiles := WithCanvases, WithFiles
+		t.Cleanup(func() { WithCanvases, WithFiles = oldCanvases, oldFiles })
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		SetBaseFlags(fs, OmitAll&^(OmitWithFilesFlag|OmitAuthFlags))
+		assert.True(t, WithCanvases)
+		require.NoError(t, fs.Parse([]string{"-canvases=false", "-files=true"}))
+		assert.False(t, WithCanvases)
+		assert.True(t, WithFiles)
+		require.NoError(t, fs.Parse([]string{"-canvases=true", "-files=false"}))
+		assert.True(t, WithCanvases)
+		assert.False(t, WithFiles)
+		local := flag.NewFlagSet("local", flag.ContinueOnError)
+		SetBaseFlags(local, OmitAll&^OmitWithFilesFlag)
+		assert.Nil(t, local.Lookup("canvases"), "local conversion commands must not advertise an acquisition-only flag")
+	})
+
 	t.Run("all flags are set", func(t *testing.T) {
 		fs := flag.NewFlagSet("test", flag.ExitOnError)
 		mask := DefaultFlags

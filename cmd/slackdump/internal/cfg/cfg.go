@@ -68,6 +68,8 @@ var (
 	WithAvatars bool
 	RecordFiles bool // record file chunks in chunk files.
 
+	WithCanvases = true
+
 	// Oldest is the default timestamp of the oldest message to fetch, that is
 	// used by the dump and export commands.
 	Oldest = TimeValue(time.Time{})
@@ -244,6 +246,9 @@ func SetBaseFlags(fs *flag.FlagSet, mask FlagMask) {
 	}
 	if mask&OmitWithFilesFlag == 0 {
 		fs.BoolVar(&WithFiles, "files", true, "enables file attachments download (to disable, specify: -files=false)")
+		if mask&OmitAuthFlags == 0 {
+			fs.BoolVar(&WithCanvases, "canvases", true, "enables canvas lookup, discussions and canvas attachments (to disable, specify: -canvases=false)")
+		}
 		if mask&OmitRecordFilesFlag == 0 {
 			fs.BoolVar(&RecordFiles, "files-rec", false, "include file chunks in chunk files")
 		}

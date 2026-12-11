@@ -7,6 +7,10 @@ by providing their URLs or IDs on the command line or in the Wizard.
 
 The database is located in `slackdump.sqlite` in the output directory.
 
+Use `-canvases=false` to skip Canvas lookup, discussions and Canvas attachments.
+Canvases are enabled by default, independently of `-files`. Ordinary message
+text and embedded file metadata are retained.
+
 Alternatively, you can use `-legacy` flag to archive into chunk file format, if
 you experience problems with the database.  Note, that `-legacy` flag is
 temporary for the transition period, and will be removed in v3.2.0.

@@ -9,6 +9,10 @@ It may be useful in the following situations:
 Please note that archive must be in database format (default for "archive"
 command).
 
+Use `-canvases=false` to skip Canvas lookup, discussions and Canvas attachments.
+Canvases are enabled by default, independently of `-files`. This does not remove
+previously archived Canvas data.
+
 ### Resuming Export, Chunk, or Dump formats.
 If you want to resume a Slack Export, Chunk, or dump formats, follow these
 steps:

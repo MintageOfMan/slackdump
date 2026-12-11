@@ -54,3 +54,15 @@
   dependencies:
     - nodejs
     - "@replit/connectors-sdk"
+- title: Windows text-only command-line backups
+  path: windows-backup/Backup-Slack.ps1
+  author: MintageOfMan
+  description: |
+    Caller-configured PowerShell backups of selected conversations, DMs, group
+    DMs and Starred, with bounded message windows, non-overlapping runs, native
+    incremental archives, exact deduplication and structured results. No
+    organization configuration, scheduler, AI or MCP dependency is embedded.
+  dependencies:
+    - Windows PowerShell 5.1 or PowerShell 7
+    - Google Chrome or Microsoft Edge
+    - SlackDump with the canvases option

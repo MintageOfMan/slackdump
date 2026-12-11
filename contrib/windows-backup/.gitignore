@@ -1,0 +1,8 @@
+/.state/
+/archive/
+/runs/
+/messages.jsonl
+/latest-result.json
+*.sqlite*
+*.log
+*.bak

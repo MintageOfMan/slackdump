@@ -48,6 +48,7 @@ type Stream struct {
 	skipThread              func(ctx context.Context, channelID, threadTS string, replyCount int) bool
 	skipCanvasThread        func(ctx context.Context, channelID, threadTS string, replyCount int) bool
 	includeOlderCanvasRoots bool
+	skipCanvases            bool
 }
 
 // ResultType helps to identify the type of the result, so that the callback
@@ -177,6 +178,15 @@ func OptFailOnNonCritError(b bool) Option {
 func OptSkipThreadFunc(fn func(ctx context.Context, channelID, threadTS string, replyCount int) bool) Option {
 	return func(cs *Stream) {
 		cs.skipThread = fn
+	}
+}
+
+// OptCanvases enables canvas lookup, discussions and canvas file processing.
+// Canvases are enabled by default. Disabling them retains ordinary message
+// payloads, including embedded file metadata, without acquiring canvas content.
+func OptCanvases(enabled bool) Option {
+	return func(cs *Stream) {
+		cs.skipCanvases = !enabled
 	}
 }
 
