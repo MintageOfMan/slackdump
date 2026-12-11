@@ -18,6 +18,23 @@ function Protect-SbLogText {
     return [regex]::Replace($Text, '\bxox[bapcrds]-[^\s"''<>]+', '[REDACTED_SLACK_CREDENTIAL]')
 }
 
+function Test-SbNativeError {
+    param([AllowEmptyString()][string]$Stdout, [AllowEmptyString()][string]$Stderr)
+    foreach ($line in (($Stdout + "`n" + $Stderr) -split '\r?\n')) {
+        $text = $line.Trim()
+        # Inspect severity, not message text: a WARN may say "not an error".
+        if ($text -match '(?i)^(?:[0-9]{4}[/-][0-9]{2}[/-][0-9]{2}[T ]+[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?\s+)?ERROR\b') { return $true }
+        if ($text.StartsWith('{')) {
+            try {
+                $entry = $text | ConvertFrom-Json -ErrorAction Stop
+                if ($entry.PSObject.Properties['level'] -and [string]$entry.level -eq 'ERROR') { return $true }
+            } catch { # Ordinary non-JSON console output is allowed.
+            }
+        }
+    }
+    return $false
+}
+
 function Invoke-SbProcess {
     [CmdletBinding()]
     param(
@@ -192,22 +209,33 @@ function Initialize-SbSlackSession {
   if(choices.length===1){choices[0].click();return {ready:false,clicked:true};}
   const web=buttons.find(e=>(e.innerText||'').trim()==='open this link in your browser');
   if(web){web.click();return {ready:false,clicked:true};}
+  // Enterprise front doors can land on a workspace directory after SSO. The
+  // caller's explicit team/org ID selects the client without guessing a card.
+  if(options.teamId&&/^[TE][A-Z0-9]+$/.test(options.teamId)&&location.hostname===options.host&&
+     Array.from(document.querySelectorAll('button,[role=button]')).some(e=>(e.innerText||'').trim()==='Launch in Slack')){
+    location.href='https://app.slack.com/client/'+encodeURIComponent(options.teamId);
+    return {ready:false,clicked:true};
+  }
   return {ready:false};
 })()
 '@
         $authScript = $authScript.Replace('__SETTINGS__', $settings)
         $deadline = [DateTime]::UtcNow.AddSeconds($LoginTimeoutSeconds)
-        $navigated = $false
+        # A valid Slack token does not prove short-lived SSO/proxy cookies are
+        # fresh. Revisit the caller's front door through normal browser SSO.
+        $oldLoader = (Invoke-SbCdp $connection 'Page.getFrameTree').frameTree.frame.loaderId
+        $null = Invoke-SbCdp $connection 'Page.navigate' @{url=$WorkspaceUrl.AbsoluteUri}
+        $freshNavigation = $false
         $ready = $null
         do {
             try {
+                if (-not $freshNavigation) {
+                    $loader = (Invoke-SbCdp $connection 'Page.getFrameTree').frameTree.frame.loaderId
+                    if ($loader -eq $oldLoader) { Start-Sleep -Milliseconds 200; continue }
+                    $freshNavigation = $true
+                }
                 $ready = Invoke-SbJavaScript $connection $authScript
                 if ($ready -and $ready.ready) { break }
-                $clicked = $ready -and $ready.PSObject.Properties['clicked'] -and $ready.clicked
-                if (-not $navigated -and -not $clicked) {
-                    $null = Invoke-SbCdp $connection 'Page.navigate' @{url=$WorkspaceUrl.AbsoluteUri}
-                    $navigated = $true
-                }
             } catch { # Normal SSO redirects can destroy the previous JS context.
                 Write-Verbose 'Waiting for the browser navigation to settle.'
             }
@@ -295,7 +323,7 @@ function Initialize-SbSlackSession {
             # Retain only DPAPI ciphertext after the short-lived native import.
             [IO.File]::WriteAllText($inputFile, "DPAPI CurrentUser`n" + [Convert]::ToBase64String($protected) + "`n", [Text.UTF8Encoding]::new($false))
         }
-        if ($import.ExitCode -ne 0 -or $import.Stderr -match '(?im)\bERROR\b') { throw ('AUTH_REQUIRED: Credential import failed. ' + $import.Stderr) }
+        if ($import.ExitCode -ne 0 -or (Test-SbNativeError $import.Stdout $import.Stderr)) { throw ('AUTH_REQUIRED: Credential import failed. ' + $import.Stderr) }
         return [pscustomobject]@{
             TeamId=$ready.teamId; EnterpriseId=$ready.enterpriseId; UserId=$ready.userId
             User=$ready.user; TeamName=$ready.teamName; Alias='backup'; CacheDirectory=$CacheDirectory
@@ -307,4 +335,4 @@ function Initialize-SbSlackSession {
     }
 }
 
-Export-ModuleMember -Function Initialize-SbSlackSession, Invoke-SbProcess, Protect-SbLogText
+Export-ModuleMember -Function Initialize-SbSlackSession, Invoke-SbProcess, Protect-SbLogText, Test-SbNativeError

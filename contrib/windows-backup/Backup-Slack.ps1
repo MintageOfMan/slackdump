@@ -62,7 +62,7 @@ function Invoke-Engine {
     [IO.File]::WriteAllText((Join-Path $runDirectory $LogName), ($result.Stdout + $result.Stderr), [Text.UTF8Encoding]::new($false))
     # Some native commands can print ERROR while returning 0. Treat either signal
     # as failure and verify native session state separately after acquisition.
-    if ($result.ExitCode -ne 0 -or ($result.Stdout + $result.Stderr) -match '(?im)^.*\bERROR\b') {
+    if ($result.ExitCode -ne 0 -or (Test-SbNativeError $result.Stdout $result.Stderr)) {
         throw ('SlackDump failed; inspect {0} (exit {1}).' -f $LogName,$result.ExitCode)
     }
     return $result

@@ -53,6 +53,7 @@ Run directly from PowerShell. These are placeholders, not real workspaces:
 # All of this account's DMs/group DMs, plus its Starred conversations.
 .\contrib\windows-backup\Backup-Slack.ps1 `
   -WorkspaceUrl 'https://example.enterprise.slack.com' `
+  -TeamId E0123456789 `
   -OutputDirectory '..\private-slack-backup' `
   -SlackDumpPath '..\slackdump-runtime\slackdump.exe' `
   -AllDms -AllGroupDms -Starred -Days 90
@@ -78,7 +79,9 @@ dynamic DM/Starred selectors until a real run.
 - `-ProfileDirectory`: dedicated profile outside the checkout. Defaults below
   the output directory, never to your ordinary browser profile.
 - `-TeamId`: explicit credential workspace/org ID when the supplied URL is
-  ambiguous. This is caller configuration, not something to embed in source.
+  ambiguous or opens an Enterprise workspace directory. It selects the client
+  without guessing a workspace card. Use the organization context for an
+  organization-wide selection. This remains caller configuration, not source.
 - `-SsoButtonText`: exact login-button text if automatic single-provider
   selection is ambiguous. Actual organization details belong only in the caller.
 - `-LoginTimeoutSeconds`: time to finish normal SSO/MFA, default 120.
@@ -91,6 +94,11 @@ The first run opens the dedicated browser when needed. Complete normal SSO/MFA.
 Later runs reuse/refresh that profile, but must stop clearly when human
 authentication is required. They do not defeat organization restrictions,
 disable browser security, install extensions, or register a Slack application.
+
+Each run revisits the supplied workspace front door before importing its
+session. A valid in-browser Slack token alone does not prove that short-lived
+SSO/proxy cookies are still fresh. Enterprise workspace directories may require
+the caller's explicit `-TeamId` to return to the intended client.
 
 Only credential and conversation-catalog metadata are read through the browser.
 Actual history is captured by SlackDump. DM/group-DM enumeration follows every

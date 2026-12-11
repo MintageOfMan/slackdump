@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"runtime/trace"
 	"slices"
 	"sync"
@@ -660,9 +661,53 @@ func uniqueStrings(input []string) []string {
 	return slices.Compact(input)
 }
 
-// procChannelInfoWithUsers returns the slack channel with members populated from
-// another api.
+var dmUserIDRE = regexp.MustCompile(`^[UW][A-Z0-9]+$`)
+
+// procChannelInfoWithUsers returns the slack channel with members populated.
 func (cs *Stream) procChannelInfoWithUsers(ctx context.Context, proc processor.ChannelInformer, channelID, threadTS string) (*slack.Channel, error) {
+	// Fetch metadata first for possible DMs. Edge's member lookup uses
+	// conversations.view, which also fetches messages we do not need here.
+	if len(channelID) > 0 && channelID[0] == 'D' {
+		info, err := cs.procChannelInfo(ctx, proc, channelID, threadTS)
+		if err != nil {
+			return nil, err
+		}
+		if info == nil || info.ID != channelID {
+			return nil, fmt.Errorf("invalid conversation metadata: %s", channelID)
+		}
+
+		var members []string
+		if info.IsIM && !info.IsMpIM {
+			if !dmUserIDRE.MatchString(info.User) {
+				return nil, fmt.Errorf("missing or invalid DM peer: %s", channelID)
+			}
+			members = cs.userCache.get(channelID)
+			if members == nil {
+				atr, err := cs.client.AuthTestContext(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("getting current user for DM %s: %w", channelID, err)
+				}
+				if atr == nil || !dmUserIDRE.MatchString(atr.UserID) {
+					return nil, fmt.Errorf("missing or invalid current user for DM: %s", channelID)
+				}
+				members = uniqueStrings([]string{info.User, atr.UserID})
+				if err := proc.ChannelUsers(ctx, channelID, threadTS, members); err != nil {
+					return nil, err
+				}
+				cs.userCache.set(channelID, members)
+			}
+		} else {
+			members, err = cs.procChannelUsers(ctx, proc, channelID, threadTS)
+			if err != nil {
+				return nil, err
+			}
+		}
+		// Keep the cached metadata immutable, as in the concurrent path below.
+		ch := *info
+		ch.Members = members
+		return &ch, nil
+	}
+
 	eg, ctx := errgroup.WithContext(ctx)
 
 	chC := make(chan slack.Channel, 1)

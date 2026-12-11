@@ -894,6 +894,163 @@ func TestStream_procChannelUsers(t *testing.T) {
 	assert.Equal(t, []string{"U1", "U2", "U3"}, got)
 }
 
+func TestStream_procChannelInfoWithUsers(t *testing.T) {
+	const threadTS = "1610000000.000001"
+	for _, tt := range []struct {
+		name    string
+		peer    string
+		current string
+		want    []string
+	}{
+		{"DM", "U2", "U1", []string{"U1", "U2"}},
+		{"self DM", "U1", "U1", []string{"U1"}},
+		{"enterprise user IDs", "W2", "W1", []string{"W1", "W2"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			cl := mock_client.NewMockSlack(ctrl)
+			proc := mock_processor.NewMockConversations(ctrl)
+			cs := New(cl, network.NoLimits)
+			info := &slack.Channel{GroupConversation: slack.GroupConversation{
+				Conversation: slack.Conversation{ID: "D1", IsIM: true, User: tt.peer},
+			}}
+			cl.EXPECT().GetConversationInfoContext(gomock.Any(), &slack.GetConversationInfoInput{
+				ChannelID: "D1", IncludeLocale: true, IncludeNumMembers: true,
+			}).Return(info, nil)
+			cl.EXPECT().AuthTestContext(gomock.Any()).Return(&slack.AuthTestResponse{UserID: tt.current}, nil)
+			// This is the only route to Edge's conversations.view member lookup.
+			cl.EXPECT().GetUsersInConversationContext(gomock.Any(), gomock.Any()).Times(0)
+			proc.EXPECT().ChannelInfo(gomock.Any(), info, threadTS).Return(nil).Times(2)
+			proc.EXPECT().ChannelUsers(gomock.Any(), "D1", threadTS, tt.want).Return(nil)
+
+			for range 2 {
+				got, err := cs.procChannelInfoWithUsers(t.Context(), proc, "D1", threadTS)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got.Members)
+				assert.Equal(t, tt.want, cs.userCache.get("D1"))
+				assert.NotSame(t, info, got)
+				assert.Nil(t, info.Members)
+			}
+		})
+	}
+
+	for _, tt := range []struct {
+		name string
+		info slack.Conversation
+	}{
+		{"public channel", slack.Conversation{ID: "C1"}},
+		{"private channel", slack.Conversation{ID: "G1", IsPrivate: true}},
+		{"group DM", slack.Conversation{ID: "G1", IsMpIM: true}},
+		{"D prefix alone is not a DM", slack.Conversation{ID: "D1", User: "U2"}},
+		{"D prefix group DM", slack.Conversation{ID: "D1", IsMpIM: true}},
+		{"group DM flag takes precedence", slack.Conversation{ID: "D1", IsIM: true, IsMpIM: true, User: "U2"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			cl := mock_client.NewMockSlack(ctrl)
+			proc := mock_processor.NewMockConversations(ctrl)
+			cs := New(cl, network.NoLimits)
+			info := &slack.Channel{GroupConversation: slack.GroupConversation{Conversation: tt.info}}
+			cl.EXPECT().GetConversationInfoContext(gomock.Any(), gomock.Any()).Return(info, nil)
+			cl.EXPECT().AuthTestContext(gomock.Any()).Times(0)
+			cl.EXPECT().GetUsersInConversationContext(gomock.Any(), &slack.GetUsersInConversationParameters{
+				ChannelID: info.ID,
+			}).Return([]string{"U2", "U1", "U2"}, "", nil)
+			proc.EXPECT().ChannelInfo(gomock.Any(), info, threadTS).Return(nil)
+			proc.EXPECT().ChannelUsers(gomock.Any(), info.ID, threadTS, []string{"U1", "U2"}).Return(nil)
+
+			got, err := cs.procChannelInfoWithUsers(t.Context(), proc, info.ID, threadTS)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"U1", "U2"}, got.Members)
+		})
+	}
+
+	authErr := errors.New("auth failed")
+	for _, tt := range []struct {
+		name    string
+		peer    string
+		auth    *slack.AuthTestResponse
+		authErr error
+		wantErr string
+	}{
+		{"missing peer", "", nil, nil, "missing or invalid DM peer"},
+		{"invalid peer", "C1", nil, nil, "missing or invalid DM peer"},
+		{"malformed peer", "U1 U2", nil, nil, "missing or invalid DM peer"},
+		{"nil auth", "U2", nil, nil, "missing or invalid current user"},
+		{"missing current user", "U2", &slack.AuthTestResponse{}, nil, "missing or invalid current user"},
+		{"invalid current user", "U2", &slack.AuthTestResponse{UserID: "D1"}, nil, "missing or invalid current user"},
+		{"auth error", "U2", nil, authErr, "getting current user"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			cl := mock_client.NewMockSlack(ctrl)
+			proc := mock_processor.NewMockConversations(ctrl)
+			cs := New(cl, network.NoLimits)
+			info := &slack.Channel{GroupConversation: slack.GroupConversation{
+				Conversation: slack.Conversation{ID: "D1", IsIM: true, User: tt.peer},
+			}}
+			cl.EXPECT().GetConversationInfoContext(gomock.Any(), gomock.Any()).Return(info, nil)
+			proc.EXPECT().ChannelInfo(gomock.Any(), info, threadTS).Return(nil)
+			if tt.peer == "U2" {
+				cl.EXPECT().AuthTestContext(gomock.Any()).Return(tt.auth, tt.authErr)
+			}
+			cl.EXPECT().GetUsersInConversationContext(gomock.Any(), gomock.Any()).Times(0)
+			proc.EXPECT().ChannelUsers(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			got, err := cs.procChannelInfoWithUsers(t.Context(), proc, "D1", threadTS)
+			require.ErrorContains(t, err, tt.wantErr)
+			if tt.authErr != nil {
+				assert.ErrorIs(t, err, tt.authErr)
+			}
+			assert.Nil(t, got)
+			assert.Nil(t, cs.userCache.get("D1"))
+		})
+	}
+
+	t.Run("metadata failure", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		cl := mock_client.NewMockSlack(ctrl)
+		proc := mock_processor.NewMockConversations(ctrl)
+		cs := New(cl, network.NoLimits)
+		cl.EXPECT().GetConversationInfoContext(gomock.Any(), gomock.Any()).Return(nil, slack.SlackErrorResponse{Err: "channel_not_found"})
+		cl.EXPECT().GetUsersInConversationContext(gomock.Any(), gomock.Any()).Times(0)
+		cl.EXPECT().AuthTestContext(gomock.Any()).Times(0)
+
+		got, err := cs.procChannelInfoWithUsers(t.Context(), proc, "D1", threadTS)
+		assert.ErrorIs(t, err, errChanNotFound)
+		assert.Nil(t, got)
+		assert.Nil(t, cs.userCache.get("D1"))
+	})
+
+	t.Run("processor failure is not cached", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		cl := mock_client.NewMockSlack(ctrl)
+		proc := mock_processor.NewMockConversations(ctrl)
+		cs := New(cl, network.NoLimits)
+		info := &slack.Channel{GroupConversation: slack.GroupConversation{
+			Conversation: slack.Conversation{ID: "D1", IsIM: true, User: "U2"},
+		}}
+		procErr := errors.New("recording participants failed")
+		cl.EXPECT().GetConversationInfoContext(gomock.Any(), gomock.Any()).Return(info, nil)
+		cl.EXPECT().AuthTestContext(gomock.Any()).Return(&slack.AuthTestResponse{UserID: "U1"}, nil).Times(2)
+		cl.EXPECT().GetUsersInConversationContext(gomock.Any(), gomock.Any()).Times(0)
+		proc.EXPECT().ChannelInfo(gomock.Any(), info, threadTS).Return(nil).Times(2)
+		gomock.InOrder(
+			proc.EXPECT().ChannelUsers(gomock.Any(), "D1", threadTS, []string{"U1", "U2"}).Return(procErr),
+			proc.EXPECT().ChannelUsers(gomock.Any(), "D1", threadTS, []string{"U1", "U2"}).Return(nil),
+		)
+
+		got, err := cs.procChannelInfoWithUsers(t.Context(), proc, "D1", threadTS)
+		assert.ErrorIs(t, err, procErr)
+		assert.Nil(t, got)
+		assert.Nil(t, cs.userCache.get("D1"))
+		got, err = cs.procChannelInfoWithUsers(t.Context(), proc, "D1", threadTS)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"U1", "U2"}, got.Members)
+		assert.Equal(t, got.Members, cs.userCache.get("D1"))
+	})
+}
+
 func Test_uniqueStrings(t *testing.T) {
 	tests := []struct {
 		name string // description of this test case

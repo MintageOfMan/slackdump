@@ -30,6 +30,9 @@ Assert-True ((ConvertFrom-SbNativeTime '2030-04-10 12:00:00 +0000 UTC') -eq $end
 Assert-True ((ConvertFrom-SbNativeTime '2030-04-10T12:00:00Z') -eq $end) 'ISO timestamp parsing failed.'
 Assert-True (Test-SbCanvasOption 'help text' "  -canvases`n    include canvases") 'Native help options on stderr were missed.'
 Assert-True (-not (Test-SbCanvasOption 'old engine' '')) 'An incompatible engine was accepted.'
+Assert-True (-not (Test-SbNativeError '' '2030/04/10 12:00:00 WARN user collector: no users collected, possibly not an error')) 'Harmless warning was treated as an error.'
+Assert-True (Test-SbNativeError '' '2030/04/10 12:00:00 ERROR 006 (Application Error): capture failed') 'Native error severity was missed.'
+Assert-True (Test-SbNativeError '' '{"level":"ERROR","msg":"capture failed"}') 'JSON error severity was missed.'
 $parent=Timestamp $end.AddDays(-100)
 $reply=Timestamp $end.AddDays(-2)
 $other=Timestamp $end.AddDays(-1)
