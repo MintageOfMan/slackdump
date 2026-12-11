@@ -26,6 +26,10 @@ function Timestamp { param([datetime]$Time); return ((ConvertTo-SbUnixMicrosecon
 
 $end=[datetime]::new(2030,4,10,12,0,0,[DateTimeKind]::Utc)
 $start=$end.AddDays(-90)
+Assert-True ((ConvertFrom-SbNativeTime '2030-04-10 12:00:00 +0000 UTC') -eq $end) 'Native Go timestamp parsing failed.'
+Assert-True ((ConvertFrom-SbNativeTime '2030-04-10T12:00:00Z') -eq $end) 'ISO timestamp parsing failed.'
+Assert-True (Test-SbCanvasOption 'help text' "  -canvases`n    include canvases") 'Native help options on stderr were missed.'
+Assert-True (-not (Test-SbCanvasOption 'old engine' '')) 'An incompatible engine was accepted.'
 $parent=Timestamp $end.AddDays(-100)
 $reply=Timestamp $end.AddDays(-2)
 $other=Timestamp $end.AddDays(-1)

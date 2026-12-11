@@ -17,6 +17,14 @@ AI service, or MCP server is required. SQLite inspection uses Windows'
 
 ### Build SlackDump
 
+Successful **Windows backup add-on** workflow runs attach a
+`slackdump-windows-backup` artifact containing the tested Windows executable,
+license, and `checksums.txt`. You can download it from this repository's Actions
+tab, verify its SHA-256 checksum, and extract it outside the checkout. End users
+using that artifact do not need Go installed.
+
+Alternatively, build from source:
+
 From the repository root, using the normal Go version required by `go.mod`:
 
 ```powershell

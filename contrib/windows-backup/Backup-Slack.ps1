@@ -114,7 +114,7 @@ try {
         $report.status='running'
         Save-Progress 'engine_check'
         $help = Invoke-Engine @('help','archive') 'engine-help.log'
-        if ($help.Stdout -notmatch '(?m)^\s*-canvases\b') { throw 'This executable lacks -canvases. Build the compatible SlackDump source; stock v4.6.0 cannot enforce Canvas exclusion.' }
+        if (-not (Test-SbCanvasOption $help.Stdout $help.Stderr)) { throw 'This executable lacks -canvases. Build the compatible SlackDump source; stock v4.6.0 cannot enforce Canvas exclusion.' }
 
         Save-Progress 'authentication'
         $session = Initialize-SbSlackSession -WorkspaceUrl $WorkspaceUrl -ProfileDirectory $ProfileDirectory `

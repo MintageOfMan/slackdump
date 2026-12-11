@@ -22,6 +22,20 @@ function ConvertTo-SbUnixMicroseconds {
     return [long](($Utc.ToUniversalTime().Ticks - $epoch.Ticks) / 10)
 }
 
+function ConvertFrom-SbNativeTime {
+    param([Parameter(Mandatory=$true)][string]$Value)
+    # Go's SQLite driver stores time.String(), e.g. "... +0000 UTC", not only ISO.
+    $normalized = $Value.Trim() -replace '\s+(UTC|GMT)$',''
+    $normalized = $normalized -replace '([+-][0-9]{2})([0-9]{2})$','$1:$2'
+    return [DateTimeOffset]::Parse($normalized, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+function Test-SbCanvasOption {
+    param([AllowEmptyString()][string]$Stdout, [AllowEmptyString()][string]$Stderr)
+    # The native Go flag package prints its help-option list to stderr.
+    return [bool](($Stdout + "`n" + $Stderr) -match '(?m)^\s*-canvases\b')
+}
+
 function Get-SbEntityPlan {
     param(
         [string[]]$ChannelIds,
@@ -106,8 +120,8 @@ function Test-SbCapture {
     if ($session.FINISHED -ne 1 -or $session.MODE -ne $Mode -or $session.FILES_ENABLED -ne 0 -or $session.AVATARS_ENABLED -ne 0) {
         throw 'The native session was unfinished, unexpected, or enabled binary downloads.'
     }
-    $from = [DateTimeOffset]::Parse([string]$session.FROM_TS, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
-    $to = [DateTimeOffset]::Parse([string]$session.TO_TS, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+    $from = ConvertFrom-SbNativeTime ([string]$session.FROM_TS)
+    $to = ConvertFrom-SbNativeTime ([string]$session.TO_TS)
     if ($from -ne $WindowStart -or $to -ne $WindowEnd) { throw 'The recorded native request window does not match this run.' }
     $id = [long]$session.ID
     $canvas = @(Invoke-SbSqliteRead $DatabasePath ("SELECT COUNT(*) AS N FROM CHUNK WHERE SESSION_ID=$id AND TYPE_ID IN (12,13)"))[0]
@@ -168,4 +182,4 @@ function Write-SbJson {
     [IO.File]::WriteAllText($Path, (($Value | ConvertTo-Json -Depth 30) + "`n"), [Text.UTF8Encoding]::new($false))
 }
 
-Export-ModuleMember -Function ConvertTo-SbConversationId, ConvertTo-SbUnixMicroseconds, Get-SbEntityPlan, Get-SbArchiveInfo, Test-SbCapture, Export-SbJsonl, Write-SbJson
+Export-ModuleMember -Function ConvertTo-SbConversationId, ConvertTo-SbUnixMicroseconds, ConvertFrom-SbNativeTime, Test-SbCanvasOption, Get-SbEntityPlan, Get-SbArchiveInfo, Test-SbCapture, Export-SbJsonl, Write-SbJson
