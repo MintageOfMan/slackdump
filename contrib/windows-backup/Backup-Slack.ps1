@@ -17,6 +17,7 @@ param(
     [switch]$Starred,
     [ValidateRange(1,90)][int]$Days = 90,
     [ValidateRange(0,2160)][int]$OverlapHours = 24,
+    [ValidateRange(1,1000)][int]$BatchSize = 50,
     [string]$BrowserPath,
     [string]$ProfileDirectory,
     [string]$TeamId,
@@ -63,7 +64,9 @@ function Invoke-Engine {
     # Some native commands can print ERROR while returning 0. Treat either signal
     # as failure and verify native session state separately after acquisition.
     if ($result.ExitCode -ne 0 -or (Test-SbNativeError $result.Stdout $result.Stderr)) {
-        throw ('SlackDump failed; inspect {0} (exit {1}).' -f $LogName,$result.ExitCode)
+        $failure = [InvalidOperationException]::new(('SlackDump failed; inspect {0} (exit {1}).' -f $LogName,$result.ExitCode))
+        $failure.Data['RetryKind'] = Get-SbNativeRetryKind $result.ExitCode $result.Stdout $result.Stderr
+        throw $failure
     }
     return $result
 }
@@ -126,6 +129,7 @@ try {
         $report.user=$session.User; $report.team_id=$session.TeamId
         $report.selected_conversations=$active.Count
         $report.discovered_counts=@{dms=$session.DmCount; group_dms=$session.GroupDmCount; starred=$session.StarredCount}
+        $identity = $session
         $archive = Join-Path $OutputDirectory 'archive'
         $database = Join-Path $archive 'slackdump.sqlite'
         $checkpointPath = Join-Path $stateDirectory 'checkpoints.json'
@@ -148,44 +152,91 @@ try {
         $before = Get-SbArchiveInfo $database (ConvertTo-SbUnixMicroseconds $windowStart)
         $plan = Get-SbEntityPlan -ChannelIds $active -DatabasePath $database -Checkpoints $checkpoints `
             -WindowStart $windowStart -WindowEnd $windowEnd -OverlapHours $OverlapHours
-        $planPath = Join-Path $runDirectory 'entities.txt'
-        [IO.File]::WriteAllText($planPath, (($plan.Lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
         Write-SbJson (Join-Path $runDirectory 'scope.json') @{channel_ids=$plan.ChannelIds; ranges=$plan.Ranges; pagination_complete=$session.PaginationComplete}
-        $mode = if ($before.MessageRows -gt 0) { 'resume' } else { 'archive' }
-        $common = @('-files=false','-avatars=false','-canvases=false','-channel-users','-fail-hard',
-            '-cache-dir',$cache,'-workspace',$session.Alias,
-            ('-enterprise=' + ([bool]$session.EnterpriseId).ToString().ToLowerInvariant()),
-            ('-time-from=' + $windowStart.ToString('yyyy-MM-ddTHH:mm:ss')),
-            ('-time-to=' + $windowEnd.ToString('yyyy-MM-ddTHH:mm:ss')))
-        $arguments = @($mode) + $common
-        if ($mode -eq 'archive') { $arguments += @('-legacy=false','-y','-o',$archive) }
-        else {
-            # Disable implicit old-thread dispatch. Every known approved thread is
-            # added explicitly with a clamped range in the plan, including on retry.
-            $arguments += @('-refresh=false','-threads=false','-lookback=PT0S',$archive)
+        $batches = @(Get-SbBatches $active $BatchSize)
+        $report.batch_size=$BatchSize; $report.total_batches=$batches.Count; $report.completed_batches=0
+        $report.completed_conversations=0; $report.native_session_ids=@(); $report.auth_refresh_retries=0; $report.transport_retries=0
+        $report.observed_rows_this_run=[long]0; $report.parent_context_rows=[long]0
+        # An empty native archive is still an archive. Never overwrite its saved
+        # sessions just because its selected conversations contained no messages.
+        $report.mode = if ([IO.File]::Exists($database)) { 'resume' } else { 'archive' }
+        foreach ($batch in $batches) {
+            $report.current_batch=$batch.Index
+            for ($attempt=0; $attempt -le 1; $attempt++) {
+                $prefix = 'batch-{0:D4}-attempt-{1}' -f $batch.Index,($attempt+1)
+                if ($batch.Index -gt 1 -or $attempt -gt 0) {
+                    Save-Progress 'authentication'
+                    $cache = Join-Path $scratch ($prefix + '-auth')
+                    $session = Initialize-SbSlackSession -WorkspaceUrl $WorkspaceUrl -ProfileDirectory $ProfileDirectory `
+                        -CacheDirectory $cache -ScratchDirectory (Join-Path $scratch ($prefix + '-import')) -SlackDumpPath $SlackDumpPath `
+                        -BrowserPath $BrowserPath -TeamId $identity.TeamId -SsoButtonText $SsoButtonText -LoginTimeoutSeconds $LoginTimeoutSeconds
+                    if ($session.TeamId -ne $identity.TeamId -or $session.UserId -ne $identity.UserId) {
+                        throw 'The authenticated workspace/account changed between batches.'
+                    }
+                }
+                Save-Progress 'planning'
+                $batchBefore = Get-SbArchiveInfo $database (ConvertTo-SbUnixMicroseconds $windowStart)
+                $batchPlan = Get-SbEntityPlan -ChannelIds $batch.ChannelIds -DatabasePath $database -Checkpoints $checkpoints `
+                    -WindowStart $windowStart -WindowEnd $windowEnd -OverlapHours $OverlapHours
+                $planPath = Join-Path $runDirectory ($prefix + '-entities.txt')
+                [IO.File]::WriteAllText($planPath, (($batchPlan.Lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+                $mode = if ([IO.File]::Exists($database)) { 'resume' } else { 'archive' }
+                $arguments = @($mode,'-files=false','-avatars=false','-canvases=false','-channel-users','-fail-hard',
+                    '-cache-dir',$cache,'-workspace',$session.Alias,
+                    ('-enterprise=' + ([bool]$session.EnterpriseId).ToString().ToLowerInvariant()),
+                    ('-time-from=' + $windowStart.ToString('yyyy-MM-ddTHH:mm:ss')),
+                    ('-time-to=' + $windowEnd.ToString('yyyy-MM-ddTHH:mm:ss')))
+                if ($mode -eq 'archive') { $arguments += @('-legacy=false','-y','-o',$archive) }
+                else {
+                    # Explicit ranges override native lookback; exclusions keep
+                    # previously saved conversations outside this batch untouched.
+                    $arguments += @('-refresh=false','-threads=false','-lookback=PT0S',$archive)
+                }
+                $arguments += '@' + $planPath
+                Save-Progress 'capture'
+                try { $null = Invoke-Engine $arguments ($prefix + '-capture.log') }
+                catch {
+                    if ($attempt -eq 0 -and $_.Exception.Data['RetryKind']) {
+                        if ($_.Exception.Data['RetryKind'] -eq 'authentication') { $report.auth_refresh_retries++ }
+                        else { $report.transport_retries++; Start-Sleep -Seconds 2 }
+                        continue
+                    }
+                    throw
+                }
+                Save-Progress 'verification'
+                $capture = Test-SbCapture $database $batchBefore.SessionId $mode $windowStart $windowEnd $batchPlan.ChannelIds
+                Save-Progress 'deduplication'
+                $null = Invoke-Engine @('tools','dedupe','-execute','-mode=exact',$archive) ($prefix + '-dedupe.log')
+                $afterBatch = Get-SbArchiveInfo $database (ConvertTo-SbUnixMicroseconds $windowStart)
+                if ($afterBatch.HistoricalMessages -lt $batchBefore.HistoricalMessages) { throw 'Previously archived historical message keys were lost.' }
+                # Commit only verified batches. Later authentication failures leave
+                # their data/checkpoints usable; full-run success still needs all.
+                foreach ($entity in $batchPlan.EntityIds) { $checkpoints[$entity] = $windowEnd.ToString('o') }
+                Write-SbJson $checkpointPath @{team_id=$identity.TeamId; entities=$checkpoints}
+                $report.native_session_id=$capture.SessionId
+                $report.native_session_ids += $capture.SessionId
+                $report.observed_rows_this_run += $capture.MessageRows
+                $report.parent_context_rows += $capture.ParentContextRows
+                $report.completed_batches++
+                $report.completed_conversations += $batch.ChannelIds.Count
+                Write-SbJson (Join-Path $runDirectory ($prefix + '-result.json')) @{
+                    status='completed'; native_session_id=$capture.SessionId; channel_ids=$batchPlan.ChannelIds
+                    ranges=$batchPlan.Ranges; observed_rows=$capture.MessageRows
+                }
+                Save-Progress 'batch_completed'
+                break
+            }
         }
-        $arguments += '@' + $planPath
-        $report.mode=$mode
-        Save-Progress 'capture'
-        $null = Invoke-Engine $arguments 'capture.log'
-        Save-Progress 'verification'
-        $capture = Test-SbCapture $database $before.SessionId $mode $windowStart $windowEnd $plan.ChannelIds
+        if ($report.completed_conversations -ne $active.Count) { throw 'Not every selected conversation completed.' }
         foreach ($folder in @('__uploads','__avatars')) {
             if (Get-ChildItem -LiteralPath (Join-Path $archive $folder) -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1) {
                 throw 'Unexpected attachment/avatar binaries exist in this text-only archive.'
             }
         }
-        Save-Progress 'deduplication'
-        # Exact dedupe preserves edited versions and prevents a synthetic missing-
-        # thread parent from deleting the only saved full parent text.
-        $null = Invoke-Engine @('tools','dedupe','-execute','-mode=exact',$archive) 'dedupe.log'
         $after = Get-SbArchiveInfo $database (ConvertTo-SbUnixMicroseconds $windowStart)
         if ($after.HistoricalMessages -lt $before.HistoricalMessages) { throw 'Previously archived historical message keys were lost.' }
-        $report.native_session_id=$capture.SessionId
         $report.unique_messages=$after.UniqueMessages
         $report.new_message_keys=$after.UniqueMessages-$before.UniqueMessages
-        $report.observed_rows_this_run=$capture.MessageRows
-        $report.parent_context_rows=$capture.ParentContextRows
         $report.archive_path=$database
         if (-not $NoJsonExport) {
             Save-Progress 'json_export'
@@ -194,10 +245,6 @@ try {
             if ($exported -ne $after.UniqueMessages) { throw 'The readable export did not contain every unique stored message.' }
             $report.jsonl_path=$jsonl
         }
-        # Advance only after all phases succeed. Empty channels get checkpoints
-        # too, so repeated runs do not keep scanning their original 90-day range.
-        foreach ($entity in $plan.EntityIds) { $checkpoints[$entity] = $windowEnd.ToString('o') }
-        Write-SbJson $checkpointPath @{team_id=$session.TeamId; entities=$checkpoints}
         $report.status='completed'; $exitCode=0
         Save-Progress 'completed'
     }

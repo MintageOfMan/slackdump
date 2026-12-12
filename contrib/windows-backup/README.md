@@ -74,6 +74,9 @@ dynamic DM/Starred selectors until a real run.
 - `-Days 1..90`: hard maximum request window; defaults to 90.
 - `-OverlapHours 0..2160`: bounded reread for edits/late replies; defaults to 24.
   A larger overlap costs more API time but does not create daily archive copies.
+- `-BatchSize 1..1000`: conversations per native session; defaults to 50.
+  Normal browser authentication is refreshed between batches, without releasing
+  the run's exclusive lock or creating another archive.
 - `-BrowserPath`: approved Chromium-family executable if automatic discovery
   is not appropriate.
 - `-ProfileDirectory`: dedicated profile outside the checkout. Defaults below
@@ -85,7 +88,7 @@ dynamic DM/Starred selectors until a real run.
 - `-SsoButtonText`: exact login-button text if automatic single-provider
   selection is ambiguous. Actual organization details belong only in the caller.
 - `-LoginTimeoutSeconds`: time to finish normal SSO/MFA, default 120.
-- `-CaptureTimeoutSeconds`: native capture deadline, default six hours.
+- `-CaptureTimeoutSeconds`: deadline per native invocation, default six hours.
 - `-NoJsonExport`: retain only the native SQLite archive and run metadata.
 
 ## Authentication
@@ -95,10 +98,17 @@ Later runs reuse/refresh that profile, but must stop clearly when human
 authentication is required. They do not defeat organization restrictions,
 disable browser security, install extensions, or register a Slack application.
 
-Each run revisits the supplied workspace front door before importing its
-session. A valid in-browser Slack token alone does not prove that short-lived
+Each run and subsequent batch revisits the supplied workspace front door before
+importing its session. A valid in-browser Slack token alone does not prove that short-lived
 SSO/proxy cookies are still fresh. Enterprise workspace directories may require
 the caller's explicit `-TeamId` to return to the intended client.
+
+A native authentication failure, HTTP 403, or recognized temporary HTTP/TCP/DNS
+transport failure permits one fresh authentication and retry of that
+batch. A second failure stops the run. Retrying never extends cookie validity,
+changes security permissions, or marks a failed native session complete.
+Ordinary bad-argument and permission errors stop visibly. Batching reduces snapshot-expiry exposure but cannot
+guarantee that one exceptionally long conversation finishes before expiry.
 
 Only credential and conversation-catalog metadata are read through the browser.
 Actual history is captured by SlackDump. DM/group-DM enumeration follows every
@@ -120,12 +130,15 @@ must remain outside the source checkout and outside public repositories.
 3. Fixes one UTC end time and a lower bound no more than 90 days earlier.
 4. Generates explicit bounded channel/known-thread ranges. Successful per-entity
    checkpoints also cover empty conversations, preventing repeated initial scans.
-5. Captures into one native SQLite archive with files, avatars, and Canvases off.
-6. Verifies a new finished native session, final selected-channel pages, date
-   bounds, and disabled binary/Canvas acquisition.
-7. Runs native exact dedupe, preserving distinct edited observations and old
-   history, then refreshes a single readable JSONL export.
-8. Advances checkpoints only after success and emits a structured result.
+5. Captures bounded batches into one native SQLite archive with files, avatars,
+   and Canvases off. Every batch uses the same fixed UTC request window.
+6. Verifies each new finished native session, final selected-channel pages, date
+   bounds, disabled binary/Canvas acquisition, and absence of unselected channels.
+7. Runs native exact dedupe and advances only the verified batch's checkpoints,
+   preserving distinct edited observations and old history.
+8. Reports whole-run completion and refreshes the single JSONL export only after
+   every selected conversation has completed. Batch counts and native session IDs
+   are included in the structured result.
 
 There is no daily full-snapshot copying, automatic pruning, or file deletion.
 Exact dedupe removes repeated identical observations; distinct edits remain in
@@ -185,8 +198,9 @@ bounded reread. A native finished session verifies the observed capture, not
 mathematical proof of all data Slack could theoretically expose.
 
 Do not delete native SQLite WAL/SHM files while the archive is active. Interrupted
-runs do not advance the wrapper's successful checkpoints; no cleanup is run
-automatically. Catalog/API/schema changes fail visibly rather than expanding
+batch attempts do not advance checkpoints. Earlier verified batches remain
+checkpointed even if a later batch fails; no cleanup is run automatically.
+Catalog/API/schema changes fail visibly rather than expanding
 scope or reporting an empty result as complete.
 
 ## Testing

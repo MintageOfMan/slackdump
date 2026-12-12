@@ -36,6 +36,16 @@ function Test-SbCanvasOption {
     return [bool](($Stdout + "`n" + $Stderr) -match '(?m)^\s*-canvases\b')
 }
 
+function Get-SbBatches {
+    param([string[]]$ChannelIds, [ValidateRange(1,1000)][int]$BatchSize = 50)
+    $ids = @($ChannelIds | ForEach-Object { ConvertTo-SbConversationId $_ } | Sort-Object -Unique)
+    if (-not $ids.Count) { throw 'Cannot batch an empty selection.' }
+    for ($offset=0; $offset -lt $ids.Count; $offset+=$BatchSize) {
+        $last = [math]::Min($offset + $BatchSize, $ids.Count) - 1
+        [pscustomobject]@{Index=([int]($offset / $BatchSize) + 1); ChannelIds=@($ids[$offset..$last])}
+    }
+}
+
 function Get-SbEntityPlan {
     param(
         [string[]]$ChannelIds,
@@ -133,6 +143,9 @@ function Test-SbCapture {
     foreach ($channel in $ChannelIds) {
         if (-not $finished.Contains($channel)) { throw ('No final history page was recorded for selected conversation ' + $channel) }
     }
+    foreach ($channel in $finished) {
+        if ($ChannelIds -notcontains $channel) { throw ('An unselected conversation was captured: ' + $channel) }
+    }
     $low = ConvertTo-SbUnixMicroseconds $WindowStart
     $high = ConvertTo-SbUnixMicroseconds $WindowEnd
     $outside = @(Invoke-SbSqliteRead $DatabasePath @"
@@ -182,4 +195,4 @@ function Write-SbJson {
     [IO.File]::WriteAllText($Path, (($Value | ConvertTo-Json -Depth 30) + "`n"), [Text.UTF8Encoding]::new($false))
 }
 
-Export-ModuleMember -Function ConvertTo-SbConversationId, ConvertTo-SbUnixMicroseconds, ConvertFrom-SbNativeTime, Test-SbCanvasOption, Get-SbEntityPlan, Get-SbArchiveInfo, Test-SbCapture, Export-SbJsonl, Write-SbJson
+Export-ModuleMember -Function ConvertTo-SbConversationId, ConvertTo-SbUnixMicroseconds, ConvertFrom-SbNativeTime, Test-SbCanvasOption, Get-SbBatches, Get-SbEntityPlan, Get-SbArchiveInfo, Test-SbCapture, Export-SbJsonl, Write-SbJson
